@@ -110,7 +110,7 @@ namespace Layouter.Services
         }
 
         /// <summary>
-        /// 创建设置子菜单（自启动、双击桌面隐藏元素、搜索设置、全局分区设置、快捷键）
+        /// 创建设置子菜单（自启动、双击桌面隐藏元素、搜索设置、全局分区设置、侧出栏设置、快捷键）
         /// </summary>
         private void CreateSettingsMenuItems(MenuItem settingsMenuItem)
         {
@@ -152,6 +152,12 @@ namespace Layouter.Services
             globalSettingsItem.Click += (s, e) => ShowGlobalPartitionSettings();
             settingsMenuItem.Items.Add(globalSettingsItem);
             menuItems["GlobalPartitionSettings"] = globalSettingsItem;
+
+            // 侧出栏设置菜单项
+            var sideOutSettingsItem = CreateMenuItem("侧出栏设置", IconUtil.CreateMenuItemIcon(FluentIcons.Common.Symbol.WindowNew, Colors.DodgerBlue));
+            sideOutSettingsItem.Click += (s, e) => SideOutSettingsWindow.ShowSettings();
+            settingsMenuItem.Items.Add(sideOutSettingsItem);
+            menuItems["SideOutSettings"] = sideOutSettingsItem;
 
             // 快捷键设置菜单项
             var hotkeyItem = CreateMenuItem("快捷键设置", IconUtil.CreateMenuItemIcon(FluentIcons.Common.Symbol.Keyboard, Colors.DodgerBlue));

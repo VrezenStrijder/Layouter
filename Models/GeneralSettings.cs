@@ -82,5 +82,10 @@ namespace Layouter.Models
         /// 空字符串表示该功能不设置快捷键。
         /// </remarks>
         public Dictionary<string, string> Hotkeys { get; set; } = new Dictionary<string, string>();
+
+        /// <summary>
+        /// 侧出栏配置（出现位置、动画、展示方式、关闭方式）
+        /// </summary>
+        public SideOutSettings SideOut { get; set; } = new SideOutSettings();
     }
 }

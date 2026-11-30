@@ -33,11 +33,12 @@ namespace Layouter.Services
         /// <summary>
         /// 读取缓存的图标
         /// </summary>
-        /// <param name="sourcePath">图标来源文件（快捷方式取其目标文件）</param>
+        /// <param name="sourcePath">图标来源文件（快捷方式取其图标位置文件）</param>
+        /// <param name="iconIndex">图标在来源文件内的资源索引</param>
         /// <param name="size">图标边长</param>
         /// <param name="source">缓存的图标</param>
         /// <returns>是否命中缓存</returns>
-        public static bool TryGet(string sourcePath, int size, out BitmapSource? source)
+        public static bool TryGet(string sourcePath, int iconIndex, int size, out BitmapSource? source)
         {
             source = null;
 
@@ -48,7 +49,7 @@ namespace Layouter.Services
                     return false;
                 }
 
-                string cacheFile = GetCacheFilePath(sourcePath, size);
+                string cacheFile = GetCacheFilePath(sourcePath, iconIndex, size);
                 if (!File.Exists(cacheFile))
                 {
                     return false;
@@ -84,9 +85,10 @@ namespace Layouter.Services
         /// 写入图标缓存
         /// </summary>
         /// <param name="sourcePath">图标来源文件</param>
+        /// <param name="iconIndex">图标在来源文件内的资源索引</param>
         /// <param name="size">图标边长</param>
         /// <param name="source">图标位图</param>
-        public static void Save(string sourcePath, int size, BitmapSource? source)
+        public static void Save(string sourcePath, int iconIndex, int size, BitmapSource? source)
         {
             if (source == null || string.IsNullOrEmpty(sourcePath) || !File.Exists(sourcePath))
             {
@@ -97,7 +99,7 @@ namespace Layouter.Services
             {
                 Directory.CreateDirectory(CacheDirectory);
 
-                string cacheFile = GetCacheFilePath(sourcePath, size);
+                string cacheFile = GetCacheFilePath(sourcePath, iconIndex, size);
                 string tempFile = cacheFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
 
                 var encoder = new PngBitmapEncoder();
@@ -154,11 +156,13 @@ namespace Layouter.Services
         /// 无扩展名图标文件（MSI ProductIcon）被缓存成通用空白图标的问题。
         /// v4：改为直接按 ICO 内容读取，并增加「取到通用图标则回退目标程序」的兜底，
         /// 需要让 v3 期间可能写入的通用图标缓存整体失效。
+        /// v5：缓存键加入图标资源索引。此前快捷方式图标位置里的索引被丢弃，
+        /// 指向 DLL 的快捷方式（如 VisualSVN Server.msc）被缓存成了 DLL 的通用图标。
         /// </para>
         /// </remarks>
-        private static string GetCacheFilePath(string sourcePath, int size)
+        private static string GetCacheFilePath(string sourcePath, int iconIndex, int size)
         {
-            string key = $"v4|{size}|{sourcePath}";
+            string key = $"v5|{size}|{iconIndex}|{sourcePath}";
             string hash = ComputeHash(key);
             return Path.Combine(CacheDirectory, hash + ".png");
         }

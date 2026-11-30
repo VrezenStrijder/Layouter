@@ -1,0 +1,188 @@
+<UserControl x:Class="Layouter.Views.SideOutCardView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             mc:Ignorable="d"
+             d:DesignWidth="340"
+             d:DesignHeight="200"
+             FontFamily="Microsoft YaHei"
+             UseLayoutRounding="True">
+
+    <!-- 分区卡片：真实图标网格 + 标题条，供侧出栏与钉住的悬浮卡片共用 -->
+    <Border x:Name="CardBorder"
+            Width="{Binding CardWidth}"
+            Height="{Binding CardHeight}"
+            Background="#E6141414"
+            BorderBrush="{Binding CardBorderBrush}"
+            BorderThickness="{Binding CardBorderThickness}"
+            CornerRadius="10"
+            Opacity="{Binding CardOpacity}"
+            Cursor="Arrow"
+            SnapsToDevicePixels="True"
+            MouseEnter="Card_MouseEnter">
+        <Border.Effect>
+            <DropShadowEffect Color="#FF000000"
+                              BlurRadius="18"
+                              ShadowDepth="4"
+                              Direction="270"
+                              Opacity="0.55"
+                              RenderingBias="Performance"/>
+        </Border.Effect>
+
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="34"/>
+            </Grid.RowDefinitions>
+
+            <!-- 分区图标：与桌面分区共用同一份数据，双击打开、右键系统菜单 -->
+            <Grid Grid.Row="0" Margin="1,3,1,0">
+                <ScrollViewer VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled"
+                              Padding="2,2,2,0">
+                    <ItemsControl ItemsSource="{Binding Icons}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <WrapPanel/>
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Width="60"
+                                        Height="54"
+                                        Margin="2"
+                                        CornerRadius="6"
+                                        Cursor="Hand"
+                                        ToolTip="{Binding Name}"
+                                        MouseLeftButtonDown="Icon_MouseLeftButtonDown"
+                                        MouseRightButtonDown="Icon_MouseRightButtonDown">
+                                    <Border.Style>
+                                        <Style TargetType="Border">
+                                            <Setter Property="Background" Value="Transparent"/>
+                                            <Style.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter Property="Background" Value="#22FFFFFF"/>
+                                                </Trigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Border.Style>
+
+                                    <StackPanel VerticalAlignment="Center">
+                                        <Image Width="26"
+                                               Height="26"
+                                               Stretch="Uniform"
+                                               RenderOptions.BitmapScalingMode="HighQuality">
+                                            <Image.Source>
+                                                <MultiBinding Converter="{StaticResource FilePathToIconConverter}">
+                                                    <Binding Path="IconPath"/>
+                                                    <Binding Path="Size"/>
+                                                </MultiBinding>
+                                            </Image.Source>
+                                        </Image>
+                                        <TextBlock Text="{Binding DisplayName}"
+                                                   FontSize="9.5"
+                                                   Foreground="#E6FFFFFF"
+                                                   TextAlignment="Center"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   MaxWidth="56"
+                                                   Margin="0,3,0,0"/>
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+
+                <TextBlock Text="空分区"
+                           FontSize="12"
+                           Foreground="#66FFFFFF"
+                           HorizontalAlignment="Center"
+                           VerticalAlignment="Center">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Icons.Count}" Value="0">
+                                    <Setter Property="Visibility" Value="Visible"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+            </Grid>
+
+            <!-- 标题条：点击把对应分区置于最前；底色跟随分区强调色 -->
+            <Border x:Name="HeaderBar"
+                    Grid.Row="1"
+                    Background="{Binding TitleBarBackground}"
+                    CornerRadius="0,0,9,9"
+                    Cursor="Hand"
+                    MouseLeftButtonUp="Header_MouseLeftButtonUp"
+                    MouseLeftButtonDown="Header_MouseLeftButtonDown">
+                <Grid Margin="12,0,8,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <TextBlock Grid.Column="0"
+                               Text="{Binding Title}"
+                               Foreground="{Binding TitleForeground}"
+                               FontSize="12.5"
+                               FontWeight="SemiBold"
+                               VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis"
+                               Margin="0,0,10,0"/>
+
+                    <TextBlock Grid.Column="1"
+                               Text="{Binding IconCountText}"
+                               Foreground="{Binding SubtitleForeground}"
+                               FontSize="11"
+                               VerticalAlignment="Center"/>
+
+                    <!-- 图钉：钉住后卡片脱离侧出栏，保持悬浮在最上层并可拖动 -->
+                    <Button x:Name="PinButton"
+                            Grid.Column="2"
+                            Width="24"
+                            Height="24"
+                            Margin="6,0,0,0"
+                            Cursor="Hand"
+                            ToolTip="{Binding PinToolTip}"
+                            Click="Pin_Click">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Grid>
+                                    <Border x:Name="PinBackground"
+                                            Background="{Binding PinHoverBackground}"
+                                            CornerRadius="4"
+                                            Opacity="0"/>
+                                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Grid>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="PinBackground" Property="Opacity" Value="1"/>
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Button.Template>
+                        <TextBlock FontFamily="Segoe MDL2 Assets"
+                                   FontSize="12"
+                                   Text="&#xE840;"
+                                   Foreground="{Binding PinForeground}"
+                                   VerticalAlignment="Center"
+                                   HorizontalAlignment="Center"/>
+                    </Button>
+                </Grid>
+            </Border>
+
+            <!-- 顶部强调色：取分区标题栏背景色 -->
+            <Border Grid.RowSpan="2"
+                    Height="3"
+                    VerticalAlignment="Top"
+                    Background="{Binding AccentBrush}"
+                    CornerRadius="9,9,0,0"/>
+        </Grid>
+    </Border>
+</UserControl>

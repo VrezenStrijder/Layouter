@@ -124,6 +124,10 @@ namespace Layouter
                     case HotkeyAction.PartitionManager:
                         TrayMenuService.ShowPartitionManager();
                         break;
+
+                    case HotkeyAction.SideOut:
+                        SideOutService.Instance.Toggle();
+                        break;
                 }
             }
             catch (Exception ex)

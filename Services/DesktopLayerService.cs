@@ -42,6 +42,27 @@ namespace Layouter.Services
         private static bool isPushing;
 
         /// <summary>
+        /// 被侧出栏临时提升到普通窗口之上的分区
+        /// </summary>
+        /// <remarks>
+        /// 分区平时被压在桌面层级；从侧出栏点选一个分区时，需要它暂时浮到最前，
+        /// 用户操作完（焦点转移到别的窗口）再自动落回桌面层。
+        /// </remarks>
+        private static IntPtr raisedHandle = IntPtr.Zero;
+
+        /// <summary>提升时刻，用于忽略收起侧出栏带来的前台切换</summary>
+        private static int raisedTick;
+
+        /// <summary>
+        /// 提升后的一小段时间内，不把前台变化当成「用户已经离开这个分区」
+        /// </summary>
+        /// <remarks>
+        /// 侧出栏收起时前台会短暂切回之前的窗口，如果不忽略这段切换，
+        /// 刚提起来的分区会立刻被压回桌面层。
+        /// </remarks>
+        private const int RaisedGraceMilliseconds = 600;
+
+        /// <summary>
         /// 登记一个分区窗口，之后所有层级纠正都会覆盖它。
         /// </summary>
         public static void Track(Window window)
@@ -143,6 +164,72 @@ namespace Layouter.Services
         }
 
         /// <summary>
+        /// 把指定分区临时提升到最前，供侧出栏选择后直接操作
+        /// </summary>
+        /// <remarks>
+        /// 这里临时放开 z-order 守卫，把窗口提到普通窗口之上；之后
+        /// <see cref="Push"/> 会保持它在前，直到它失去前台（见 <see cref="OnWinEvent"/>），
+        /// 才重新按桌面层级沉降。
+        /// </remarks>
+        public static void RaiseToFront(Window window)
+        {
+            if (window == null)
+            {
+                return;
+            }
+
+            IntPtr handle = new WindowInteropHelper(window).Handle;
+            if (handle == IntPtr.Zero)
+            {
+                return;
+            }
+
+            if (!window.IsVisible)
+            {
+                window.Show();
+            }
+
+            raisedHandle = handle;
+            raisedTick = Environment.TickCount;
+
+            isPushing = true;
+            try
+            {
+                SetWindowPos(handle, HWND_TOP, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            }
+            finally
+            {
+                isPushing = false;
+            }
+
+            window.Activate();
+
+            // 分区是挂在桌面视图下的工具窗口，Activate 可能拿不到前台，
+            // 用附加输入线程的方式补一次，确保键盘焦点也一起过来
+            if (!IsForegroundOf(handle))
+            {
+                ForceForegroundWindow(handle);
+            }
+
+            ScheduleSettle(4);
+        }
+
+        /// <summary>
+        /// 让被提升的分区立即落回桌面层
+        /// </summary>
+        public static void ReleaseRaisedWindow()
+        {
+            if (raisedHandle == IntPtr.Zero)
+            {
+                return;
+            }
+
+            raisedHandle = IntPtr.Zero;
+            Push();
+        }
+
+        /// <summary>
         /// 把已登记的分区压到最底层应用窗口之下（但仍在桌面之上），并保持分区之间的相对层次。
         /// </summary>
         private static void Push()
@@ -163,6 +250,7 @@ namespace Layouter.Services
             // 否则分区会被那个看不见的窗口挡住，鼠标点击全部落在它身上。
             IntPtr anchor = FindInsertAnchor();
             bool placeOnTop = anchor == IntPtr.Zero;
+            IntPtr keep = raisedHandle;
 
             List<IntPtr> ordered = GetBottomToTopOrder();
             if (ordered.Count == 0)
@@ -176,7 +264,19 @@ namespace Layouter.Services
                 // 每次插入都会落在 anchor 正下方，因此自下而上插入可保持原有相对层次
                 foreach (IntPtr handle in ordered)
                 {
+                    if (handle == keep)
+                    {
+                        continue;
+                    }
+
                     SetWindowPos(handle, placeOnTop ? HWND_TOP : anchor, 0, 0, 0, 0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+                }
+
+                // 被侧出栏选中的分区保持在最前，其余分区照常压回桌面层
+                if (keep != IntPtr.Zero && IsWindowVisible(keep))
+                {
+                    SetWindowPos(keep, HWND_TOP, 0, 0, 0, 0,
                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
                 }
             }
@@ -393,12 +493,44 @@ namespace Layouter.Services
             GC.KeepAlive(hookProc);
         }
 
+        /// <summary>
+        /// 当前前台窗口是否就是目标窗口（或它自己的弹出窗口）
+        /// </summary>
+        private static bool IsForegroundOf(IntPtr target)
+        {
+            IntPtr foreground = GetForegroundWindow();
+            if (foreground == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            if (foreground == target)
+            {
+                return true;
+            }
+
+            if (GetAncestor(foreground, GA_ROOT) == target)
+            {
+                return true;
+            }
+
+            return GetWindow(foreground, GW_OWNER) == target;
+        }
+
         private static void OnWinEvent(IntPtr hWinEventHook, WinEvent eventType, IntPtr hwnd,
             int idObject, int idChild, uint dwEventThread, uint dwmsEventTime)
         {
             switch (eventType)
             {
                 case WinEvent.EVENT_SYSTEM_FOREGROUND:
+                    // 焦点离开被提升的分区（它自己的弹出菜单、刚收起侧出栏的那一下除外）后，让它落回桌面层
+                    if (raisedHandle != IntPtr.Zero
+                        && !IsForegroundOf(raisedHandle)
+                        && unchecked(Environment.TickCount - raisedTick) > RaisedGraceMilliseconds)
+                    {
+                        raisedHandle = IntPtr.Zero;
+                    }
+
                     // 点击分区会让整组 owner 一起浮到普通窗口之上，这里立刻压回去
                     Push();
                     ScheduleSettle(2);

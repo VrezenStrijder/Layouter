@@ -23,6 +23,12 @@ namespace Layouter.Views
     {
         private readonly ObservableCollection<HotkeySettingItem> items = new ObservableCollection<HotkeySettingItem>();
 
+        /// <summary>当前正在录制的捕获区（鼠标点过的那个方框）</summary>
+        private FrameworkElement? captureBox;
+
+        /// <summary>是否已临时注销全局快捷键</summary>
+        private bool hotkeysSuspended;
+
         public HotkeySettingsWindow()
         {
             InitializeComponent();
@@ -30,6 +36,44 @@ namespace Layouter.Views
             HotkeyList.ItemsSource = items;
 
             LoadItems();
+
+            Loaded += Window_Loaded;
+            Closed += Window_Closed;
+        }
+
+        /// <summary>
+        /// 打开期间临时注销全局快捷键
+        /// </summary>
+        /// <remarks>
+        /// 已注册的全局快捷键会被系统直接吞掉，对应的键盘消息根本不会送到本窗口，
+        /// 用户按下 Ctrl+Alt+S 之类的组合键时只会触发对应功能，捕获区毫无反应。
+        /// 因此录制期间必须先注销，关闭窗口后再按配置重新注册。
+        /// </remarks>
+        private void Window_Loaded(object sender, RoutedEventArgs e)
+        {
+            if (hotkeysSuspended)
+            {
+                return;
+            }
+
+            hotkeysSuspended = true;
+            GlobalHotkeyService.Instance.Unregister();
+            Log.Information("快捷键设置: 已临时注销全局快捷键，开始录制");
+        }
+
+        /// <summary>
+        /// 关闭时按当前配置恢复全局快捷键
+        /// </summary>
+        private void Window_Closed(object? sender, EventArgs e)
+        {
+            if (!hotkeysSuspended)
+            {
+                return;
+            }
+
+            hotkeysSuspended = false;
+            GlobalHotkeyService.RegisterConfiguredHotkeys();
+            Log.Information("快捷键设置: 窗口已关闭，按当前配置重新注册全局快捷键");
         }
 
         /// <summary>
@@ -52,7 +96,22 @@ namespace Layouter.Views
         {
             if (FindCaptureBox(e.OriginalSource) is FrameworkElement box)
             {
+                captureBox = box;
                 box.Focus();
+                e.Handled = true;
+            }
+        }
+
+        /// <summary>
+        /// 捕获区获得焦点：提示开始录制
+        /// </summary>
+        private void CaptureBox_GotFocus(object sender, RoutedEventArgs e)
+        {
+            if (e.OriginalSource is FrameworkElement box && box.DataContext is HotkeySettingItem item)
+            {
+                captureBox = box;
+                item.ShowPendingModifiers("按下组合键…");
+                HintText.Text = "正在录制，按下组合键即可；按 Esc 放弃本次修改。";
             }
         }
 
@@ -61,9 +120,14 @@ namespace Layouter.Views
         /// </summary>
         private void CaptureBox_LostFocus(object sender, RoutedEventArgs e)
         {
-            if (FindCaptureBox(e.OriginalSource) is FrameworkElement box
+            if (e.OriginalSource is FrameworkElement box
                 && box.DataContext is HotkeySettingItem item)
             {
+                if (ReferenceEquals(captureBox, box))
+                {
+                    captureBox = null;
+                }
+
                 item.RefreshDisplay();
             }
         }
@@ -73,12 +137,9 @@ namespace Layouter.Views
         /// </summary>
         private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
         {
-            if (Keyboard.FocusedElement is not FrameworkElement focused)
-            {
-                return;
-            }
+            HotkeySettingItem? item = ResolveCaptureTarget();
 
-            if (focused.DataContext is not HotkeySettingItem item)
+            if (item == null)
             {
                 return;
             }
@@ -112,6 +173,23 @@ namespace Layouter.Views
 
             item.SetGesture(GlobalHotkeyService.BuildGesture(Keyboard.Modifiers, key));
             HintText.Text = "点击「确定」保存这个快捷键。";
+        }
+
+        /// <summary>
+        /// 找到当前应接收录制的那一行
+        /// </summary>
+        /// <remarks>
+        /// 优先使用鼠标点过的捕获区，键盘焦点作为兜底，
+        /// 这样即使 Border 上的焦点状态异常（例如被按钮抢走）也不会录不进去。
+        /// </remarks>
+        private HotkeySettingItem? ResolveCaptureTarget()
+        {
+            if (captureBox?.DataContext is HotkeySettingItem tracked)
+            {
+                return tracked;
+            }
+
+            return (Keyboard.FocusedElement as FrameworkElement)?.DataContext as HotkeySettingItem;
         }
 
         /// <summary>

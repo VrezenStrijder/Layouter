@@ -59,12 +59,25 @@
                                     Tag="HotkeyCapture"
                                     Height="40"
                                     CornerRadius="6"
-                                    BorderThickness="1"
-                                    Background="{StaticResource AppSubtleSurfaceBrush}"
-                                    BorderBrush="{StaticResource AppBorderBrush}"
                                     Focusable="True"
+                                    FocusVisualStyle="{x:Null}"
+                                    Cursor="Hand"
                                     MouseDown="CaptureBox_MouseDown"
+                                    GotFocus="CaptureBox_GotFocus"
                                     LostFocus="CaptureBox_LostFocus">
+                                <Border.Style>
+                                    <Style TargetType="Border">
+                                        <Setter Property="Background" Value="{StaticResource AppSubtleSurfaceBrush}"/>
+                                        <Setter Property="BorderBrush" Value="{StaticResource AppBorderBrush}"/>
+                                        <Setter Property="BorderThickness" Value="1"/>
+                                        <Style.Triggers>
+                                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                                <Setter Property="Background" Value="{StaticResource AppAccentSoftBrush}"/>
+                                                <Setter Property="BorderBrush" Value="{StaticResource AppAccentBrush}"/>
+                                            </Trigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Border.Style>
                                 <TextBlock Text="{Binding GestureText}"
                                            FontSize="14"
                                            Foreground="{StaticResource AppTextBrush}"

@@ -39,6 +39,18 @@ namespace Layouter.Utility
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
         private static extern int SHGetImageList(int iImageList, ref Guid riid, out IImageList ppv);
 
+        /// <summary>
+        /// 按资源索引从可执行文件 / DLL 中提取图标
+        /// </summary>
+        /// <remarks>
+        /// <c>SHGetFileInfo</c> 只按文件类型给图标，拿不到「文件里第 N 个图标」。
+        /// 快捷方式的图标位置常常写成 <c>Manager.dll,0</c> 这种带索引的形式，
+        /// 必须用这个接口按索引取，否则只会得到 DLL 的通用类型图标。
+        /// </remarks>
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern uint PrivateExtractIcons(string lpszFile, int nIconIndex, int cxIcon, int cyIcon,
+            IntPtr[] phicon, uint[] piconid, uint nIcons, uint flags);
+
         [StructLayout(LayoutKind.Sequential)]
         private struct SHFILEINFO
         {
@@ -141,6 +153,32 @@ namespace Layouter.Utility
 
         #endregion
 
+        /// <summary>
+        /// 图标来源：文件路径 + 文件内部的资源索引
+        /// </summary>
+        /// <remarks>
+        /// 快捷方式的图标位置可能是 <c>app.exe,3</c> 或 <c>Manager.dll,0</c>，
+        /// 索引必须一起保留：只按文件路径去问 Shell 只会得到文件类型图标，
+        /// 例如 DLL 一律变成「白纸 + 齿轮」的通用图标。
+        /// </remarks>
+        private readonly struct IconLocation
+        {
+            public IconLocation(string path, int index)
+            {
+                Path = path;
+                Index = index;
+            }
+
+            /// <summary>图标来源文件</summary>
+            public string Path { get; }
+
+            /// <summary>文件内的图标资源索引</summary>
+            public int Index { get; }
+
+            /// <summary>是否为空（未解析到来源）</summary>
+            public bool IsEmpty => string.IsNullOrEmpty(Path);
+        }
+
         #region 缓存
 
         /// <summary>
@@ -159,7 +197,7 @@ namespace Layouter.Utility
         private static readonly ConcurrentDictionary<string, string> shortcutTargetCache = new ConcurrentDictionary<string, string>();
 
         /// <summary>
-        /// 快捷方式图标来源缓存：快捷方式路径 → 图标来源文件
+        /// 快捷方式图标来源缓存：快捷方式路径 → 图标来源（文件 + 资源索引）
         /// </summary>
         /// <remarks>
         /// 快捷方式被拖进分区后，文件本身会被搬进「安全隐藏存储」，
@@ -168,7 +206,7 @@ namespace Layouter.Utility
         /// 或它指向的目标程序，这两个文件都不会随快捷方式搬家，
         /// 因此无论快捷方式搬到哪里，图标都能正确取到。
         /// </remarks>
-        private static readonly ConcurrentDictionary<string, string> shortcutIconSourceCache = new ConcurrentDictionary<string, string>();
+        private static readonly ConcurrentDictionary<string, IconLocation> shortcutIconSourceCache = new ConcurrentDictionary<string, IconLocation>();
 
         /// <summary>
         /// 清空图标缓存（桌面内容发生变化后调用）
@@ -249,32 +287,36 @@ namespace Layouter.Utility
         }
 
         /// <summary>
-        /// 解析快捷方式的图标来源文件
+        /// 解析快捷方式的图标来源（文件 + 资源索引）
         /// </summary>
         /// <remarks>
         /// 资源管理器显示快捷方式图标时，优先使用快捷方式自身记录的图标位置
         /// （<c>IShellLink.GetIconLocation</c>），没有记录时才退回目标程序的图标。
         /// 这里保持同样的顺序，保证分区里的图标和桌面上的图标长得一样。
         /// <para>
+        /// 图标位置通常带一个资源索引（如 <c>Manager.dll,0</c>），必须先按索引
+        /// 取出文件里的图标，再去问 Shell；否则拿到的只是文件类型图标。
+        /// </para>
+        /// <para>
         /// 解析结果会被缓存下来：快捷方式被搬进「安全隐藏存储」后原路径随即失效，
-        /// 但缓存里的来源文件依然有效，图标不会因此变成空白。
+        /// 但缓存里的来源依然有效，图标不会因此变成空白。
         /// </para>
         /// </remarks>
         /// <param name="shortcutPath">快捷方式路径</param>
-        /// <returns>图标来源文件路径；无法解析时返回空字符串</returns>
-        public static string ResolveShortcutIconSource(string shortcutPath)
+        /// <returns>图标来源；无法解析时返回空值</returns>
+        private static IconLocation ResolveShortcutIconLocation(string shortcutPath)
         {
             if (string.IsNullOrEmpty(shortcutPath))
             {
-                return string.Empty;
+                return default;
             }
 
-            if (shortcutIconSourceCache.TryGetValue(shortcutPath, out string cachedSource))
+            if (shortcutIconSourceCache.TryGetValue(shortcutPath, out IconLocation cachedSource))
             {
                 return cachedSource;
             }
 
-            string source = string.Empty;
+            IconLocation source = default;
 
             try
             {
@@ -284,23 +326,27 @@ namespace Layouter.Utility
                     var link = (IShellLinkW)new ShellLinkCoClass();
                     ((IPersistFile)link).Load(shortcutPath, 0);
 
-                    // 1) 快捷方式自带的图标位置
+                    // 1) 快捷方式自带的图标位置（含资源索引）
                     var iconLocation = new StringBuilder(1024);
                     int iconIndex = 0;
                     link.GetIconLocation(iconLocation, iconLocation.Capacity, out iconIndex);
 
-                    source = NormalizeIconLocationPath(iconLocation.ToString());
+                    string iconPath = NormalizeIconLocationPath(iconLocation.ToString());
 
-                    // 2) 退回快捷方式指向的目标程序
-                    if (source.Length == 0)
+                    if (iconPath.Length > 0)
                     {
+                        source = new IconLocation(iconPath, Math.Max(0, iconIndex));
+                    }
+                    else
+                    {
+                        // 2) 退回快捷方式指向的目标程序
                         var buffer = new StringBuilder(1024);
                         link.GetPath(buffer, buffer.Capacity, IntPtr.Zero, 0);
 
                         string target = Environment.ExpandEnvironmentVariables(buffer.ToString().Trim().Trim('"'));
                         if (File.Exists(target) || Directory.Exists(target))
                         {
-                            source = target;
+                            source = new IconLocation(target, 0);
                         }
                     }
                 }
@@ -310,7 +356,7 @@ namespace Layouter.Utility
                 Log.Information($"解析快捷方式图标来源失败({shortcutPath}): {ex.Message}");
             }
 
-            if (source.Length > 0)
+            if (!source.IsEmpty)
             {
                 shortcutIconSourceCache[shortcutPath] = source;
             }
@@ -491,11 +537,13 @@ namespace Layouter.Utility
         }
 
         /// <summary>
-        /// 按快捷方式的图标来源提取图标
+        /// 按快捷方式的图标来源（文件 + 资源索引）提取图标
         /// </summary>
         /// <remarks>
         /// 图标来源优先取快捷方式自带的图标位置（与资源管理器一致），
-        /// 其次取它指向的目标程序。
+        /// 其次取它指向的目标程序。图标位置里的资源索引必须用上：
+        /// 只按文件路径问 Shell 只能拿到文件类型图标，例如 DLL 会变成通用的
+        /// 「白纸 + 齿轮」图标，而真正的业务图标是 DLL 里的第 N 个资源。
         /// </remarks>
         private static bool TryGetShortcutIconSourceBitmap(string shortcutPath, int size, out BitmapSource source)
         {
@@ -503,10 +551,19 @@ namespace Layouter.Utility
 
             try
             {
-                string iconSource = ResolveShortcutIconSource(shortcutPath);
-                if (string.IsNullOrEmpty(iconSource))
+                IconLocation location = ResolveShortcutIconLocation(shortcutPath);
+                if (location.IsEmpty)
                 {
                     return false;
+                }
+
+                string iconSource = location.Path;
+
+                // 图标位置明确带索引时优先按索引提取（如 Manager.dll,0）
+                if (location.Index > 0 && TryGetIconIndexBitmap(iconSource, location.Index, size, out BitmapSource viaExplicitIndex))
+                {
+                    source = viaExplicitIndex;
+                    return true;
                 }
 
                 // 图标来源本身就是 ICO 文件时直接按图标文件读取。
@@ -515,6 +572,13 @@ namespace Layouter.Utility
                 if (TryGetIconFileBitmap(iconSource, size, out BitmapSource viaIconFile))
                 {
                     source = viaIconFile;
+                    return true;
+                }
+
+                // 索引 0 同样要按资源提取：DLL / EXE 的第 0 个图标才是应用自己的图标
+                if (TryGetIconIndexBitmap(iconSource, location.Index, size, out BitmapSource viaIndex))
+                {
+                    source = viaIndex;
                     return true;
                 }
 
@@ -593,6 +657,73 @@ namespace Layouter.Utility
             {
                 Log.Information($"直接读取 ICO 文件失败({path}): {ex.Message}");
                 return false;
+            }
+        }
+
+        /// <summary>
+        /// 按资源索引从文件（EXE / DLL / CPL / ICO 等）中提取图标
+        /// </summary>
+        /// <remarks>
+        /// 快捷方式的图标位置形如 <c>Manager.dll,0</c>，索引才是真正定位图标的依据。
+        /// <c>SHGetFileInfo</c> 只认文件类型，对 DLL 一律返回通用图标，
+        /// 因此这里改用 <c>PrivateExtractIcons</c> 直接取文件内的第 N 个图标资源。
+        /// </remarks>
+        /// <param name="path">图标来源文件</param>
+        /// <param name="iconIndex">文件内的图标资源索引</param>
+        /// <param name="targetSize">期望边长</param>
+        /// <param name="source">提取到的图标</param>
+        private static bool TryGetIconIndexBitmap(string path, int iconIndex, int targetSize, out BitmapSource source)
+        {
+            source = null;
+
+            if (iconIndex < 0 || string.IsNullOrEmpty(path) || Directory.Exists(path) || !File.Exists(path))
+            {
+                return false;
+            }
+
+            IntPtr hIcon = IntPtr.Zero;
+
+            try
+            {
+                var handles = new IntPtr[1];
+                var iconIds = new uint[1];
+
+                uint extracted = PrivateExtractIcons(path, iconIndex, targetSize, targetSize, handles, iconIds, 1, 0);
+
+                if (extracted == 0 || handles[0] == IntPtr.Zero)
+                {
+                    return false;
+                }
+
+                hIcon = handles[0];
+
+                BitmapSource raw = ConvertIconToBitmapSource(hIcon, targetSize);
+                if (raw == null)
+                {
+                    return false;
+                }
+
+                source = ScaleTo(raw, targetSize);
+                return source != null;
+            }
+            catch (Exception ex)
+            {
+                Log.Information($"按索引提取图标失败({path}#{iconIndex}): {ex.Message}");
+                return false;
+            }
+            finally
+            {
+                if (hIcon != IntPtr.Zero)
+                {
+                    try
+                    {
+                        DestroyIcon(hIcon);
+                    }
+                    catch
+                    {
+                        // 忽略
+                    }
+                }
             }
         }
 
@@ -701,8 +832,9 @@ namespace Layouter.Utility
 
             // 磁盘缓存：图标提取非常慢（单个可达上百毫秒），
             // 图标来源没变时直接读缓存，启动时间能压到一秒以内
-            string cacheSource = ResolveCacheSource(filePath);
-            if (cacheSource != null && IconDiskCache.TryGet(cacheSource, targetSize, out BitmapSource? diskCached))
+            bool hasCacheSource = TryResolveCacheSource(filePath, out string cacheSourcePath, out int cacheIconIndex);
+            if (hasCacheSource
+                && IconDiskCache.TryGet(cacheSourcePath, cacheIconIndex, targetSize, out BitmapSource? diskCached))
             {
                 iconCache[cacheKey] = diskCached;
                 return diskCached;
@@ -741,44 +873,62 @@ namespace Layouter.Utility
 
             iconCache[cacheKey] = source;
 
-            if (cacheSource != null)
+            if (hasCacheSource)
             {
-                IconDiskCache.Save(cacheSource, targetSize, source);
+                IconDiskCache.Save(cacheSourcePath, cacheIconIndex, targetSize, source);
             }
 
             return source;
         }
 
         /// <summary>
-        /// 取得图标缓存的来源文件
+        /// 取得图标缓存的来源（文件 + 资源索引）
         /// </summary>
         /// <remarks>
         /// 快捷方式的图标实际来自它自身记录的图标位置，或者它指向的目标程序，
         /// 因此缓存要以这个「图标来源」为准：来源换了缓存才会失效。
+        /// 同一个 DLL 的不同图标索引是两张不同的图标，索引必须一并作为缓存键，
+        /// 否则先缓存的那张会把同文件的其他索引结果覆盖掉。
         /// 另外，快捷方式被搬进隐藏存储后路径会变，来源文件却不会变，
         /// 用来源文件做缓存键可以让搬前搬后共用同一份缓存。
         /// 网络快捷方式指向的是网址而不是文件，不参与磁盘缓存。
         /// </remarks>
-        private static string? ResolveCacheSource(string filePath)
+        private static bool TryResolveCacheSource(string filePath, out string sourcePath, out int iconIndex)
         {
+            sourcePath = null;
+            iconIndex = 0;
+
             try
             {
                 if (!IsShortcutPath(filePath))
                 {
-                    return File.Exists(filePath) ? filePath : null;
+                    if (!File.Exists(filePath))
+                    {
+                        return false;
+                    }
+
+                    sourcePath = filePath;
+                    return true;
                 }
 
                 if (filePath.EndsWith(".url", StringComparison.OrdinalIgnoreCase))
                 {
-                    return null;
+                    return false;
                 }
 
-                string iconSource = ResolveShortcutIconSource(filePath);
-                return File.Exists(iconSource) ? iconSource : null;
+                IconLocation location = ResolveShortcutIconLocation(filePath);
+                if (location.IsEmpty || !File.Exists(location.Path))
+                {
+                    return false;
+                }
+
+                sourcePath = location.Path;
+                iconIndex = location.Index;
+                return true;
             }
             catch
             {
-                return null;
+                return false;
             }
         }
 

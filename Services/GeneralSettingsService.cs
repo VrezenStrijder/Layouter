@@ -514,6 +514,27 @@ namespace Layouter.Services
         }
 
         /// <summary>
+        /// 获取侧出栏配置
+        /// </summary>
+        /// <remarks>
+        /// 返回副本：设置窗口改完后由 <see cref="SetSideOutSettings"/> 统一写回，
+        /// 避免界面上的临时改动在保存前就影响正在显示的侧出栏。
+        /// </remarks>
+        public SideOutSettings GetSideOutSettings()
+        {
+            return (settings.SideOut ?? new SideOutSettings()).Clone();
+        }
+
+        /// <summary>
+        /// 保存侧出栏配置
+        /// </summary>
+        public void SetSideOutSettings(SideOutSettings value)
+        {
+            settings.SideOut = value?.Clone() ?? new SideOutSettings();
+            SaveSettings();
+        }
+
+        /// <summary>
         /// 获取全局搜索的快捷键描述
         /// </summary>
         public string GetSearchHotkey()
